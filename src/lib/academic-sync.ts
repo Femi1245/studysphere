@@ -201,10 +201,13 @@ export async function loadAcademicQuizContext(
   const p = profile as StudentAcademicProfile | null
   let programmeName: string | null = null
   let institutionName: string | null = null
+  if (p?.custom_programme_name?.trim()) {
+    programmeName = p.custom_programme_name.trim()
+  }
 
   if (p?.programme_id) {
     const { data } = await supabase.from('programmes').select('name').eq('id', p.programme_id).maybeSingle()
-    programmeName = (data?.name as string | undefined) ?? null
+    programmeName = (data?.name as string | undefined) ?? programmeName
   }
   if (p?.institution_id) {
     const { data } = await supabase.from('institutions').select('name').eq('id', p.institution_id).maybeSingle()
@@ -216,11 +219,7 @@ export async function loadAcademicQuizContext(
   const courseOfStudy = p?.course_of_study?.trim() || null
 
   // Subject for questions MUST follow what the student saved — not a random enrolled course
-  const subjectLabel =
-    [courseOfStudy, programmeName].filter(Boolean).join(' — ') ||
-    programmeName ||
-    courseOfStudy ||
-    'General Nigerian university studies'
+  const subjectLabel = [courseOfStudy, programmeName].filter(Boolean).join(' — ')
 
   return {
     profile: p,
@@ -231,6 +230,6 @@ export async function loadAcademicQuizContext(
     programmeName,
     courseOfStudy,
     institutionName,
-    hasAcademicSetup: Boolean(p && (courseOfStudy || programmeName || p.programme_id || p.education_level_id)),
+    hasAcademicSetup: Boolean(p && (courseOfStudy || programmeName)),
   }
 }

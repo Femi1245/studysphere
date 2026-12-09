@@ -348,7 +348,7 @@ export function DashboardPage() {
         <CardContent>
           {housingError ? (
             <p className="text-sm text-ink-muted">
-              Housing is not ready yet. Apply the latest Supabase migration to enable listings.
+              Housing listings are temporarily unavailable. Please try again later.
             </p>
           ) : housingListings.length === 0 ? (
             <div className="flex flex-wrap items-center justify-between gap-3">

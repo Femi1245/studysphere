@@ -1,4 +1,4 @@
-import { Bot, FileText, FileUp, Plus, RefreshCw, X } from 'lucide-react'
+import { Bot, FileText, FileUp, Languages, Mic, Plus, RefreshCw, Square, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { SupabaseSetupBanner } from '@/components/app/supabase-setup-banner'
 import { Button } from '@/components/ui/button'
@@ -31,7 +31,17 @@ export function AiTutorPage() {
   const [studyPdf, setStudyPdf] = useState<ParsedStudyPdf | null>(null)
   const [readingPdf, setReadingPdf] = useState(false)
   const [pdfError, setPdfError] = useState<string | null>(null)
+  const [recording, setRecording] = useState(false)
+  const [processingRecording, setProcessingRecording] = useState(false)
+  const [recordingSeconds, setRecordingSeconds] = useState(0)
+  const [targetLanguage, setTargetLanguage] = useState('English')
+  const [lectureTranscript, setLectureTranscript] = useState<string | null>(null)
+  const [recordingError, setRecordingError] = useState<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null)
+  const mediaStreamRef = useRef<MediaStream | null>(null)
+  const recordingChunksRef = useRef<Blob[]>([])
+  const recordingTimerRef = useRef<number | null>(null)
 
   const loadConversations = useCallback(async () => {
     if (!supabase || !user) return
@@ -248,6 +258,102 @@ export function AiTutorPage() {
     setPdfError(null)
   }
 
+  useEffect(() => {
+    return () => {
+      if (recordingTimerRef.current) window.clearInterval(recordingTimerRef.current)
+      mediaStreamRef.current?.getTracks().forEach((track) => track.stop())
+    }
+  }, [])
+
+  const stopRecording = useCallback(() => {
+    if (mediaRecorderRef.current?.state === 'recording') {
+      mediaRecorderRef.current.stop()
+    }
+  }, [])
+
+  const startRecording = async () => {
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+      setRecordingError('Voice recording is not supported in this browser. Use HTTPS or a modern browser.')
+      return
+    }
+
+    setRecordingError(null)
+    setLectureTranscript(null)
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      mediaStreamRef.current = stream
+      recordingChunksRef.current = []
+      const recorder = new MediaRecorder(stream)
+      mediaRecorderRef.current = recorder
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) recordingChunksRef.current.push(event.data)
+      }
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((track) => track.stop())
+        if (recordingTimerRef.current) window.clearInterval(recordingTimerRef.current)
+        setRecording(false)
+
+        const blob = new Blob(recordingChunksRef.current, { type: recorder.mimeType || 'audio/webm' })
+        if (blob.size < 1_000) {
+          setRecordingError('The recording was too short. Please record for at least a few seconds.')
+          return
+        }
+        if (blob.size > 15 * 1024 * 1024) {
+          setRecordingError('The recording is too large. Please record a shorter lecture segment.')
+          return
+        }
+
+        setProcessingRecording(true)
+        try {
+          const bytes = new Uint8Array(await blob.arrayBuffer())
+          let binary = ''
+          for (let index = 0; index < bytes.length; index += 0x8000) {
+            binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000))
+          }
+          const audioBase64 = btoa(binary)
+          const token = session?.access_token
+          const res = await fetch('/api/lecture-recording', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              audio: audioBase64,
+              mimeType: blob.type,
+              targetLanguage,
+            }),
+          })
+          const data = (await res.json()) as { text?: string; error?: string; detail?: string }
+          if (!res.ok) throw new Error([data.error, data.detail].filter(Boolean).join(': ') || 'Could not process the recording')
+          const transcript = data.text?.trim()
+          if (!transcript) throw new Error('No speech was detected in the recording.')
+          setLectureTranscript(transcript)
+        } catch (e) {
+          setRecordingError(e instanceof Error ? e.message : 'Could not process the recording')
+        } finally {
+          setProcessingRecording(false)
+        }
+      }
+      recorder.start(1_000)
+      setRecording(true)
+      setRecordingSeconds(0)
+      recordingTimerRef.current = window.setInterval(() => {
+        setRecordingSeconds((seconds) => seconds + 1)
+      }, 1_000)
+    } catch (e) {
+      setRecordingError(e instanceof Error ? e.message : 'Microphone permission was not granted')
+    }
+  }
+
+  const explainLecture = () => {
+    if (!lectureTranscript) return
+    void send(
+      `Explain this lecture transcript in ${targetLanguage} in deeper, simple, student-friendly detail. Preserve important facts, translate terms clearly, add a short summary, define key terms, explain cause-and-effect or processes step by step, give two practical examples or analogies, and finish with five review questions and answers. Lecture transcript:\n\n${lectureTranscript}`,
+      lectureTranscript,
+    )
+  }
+
   if (!supabase) return <SupabaseSetupBanner />
   if (loading) return <Skeleton className="h-96 rounded-2xl" />
 
@@ -340,6 +446,78 @@ export function AiTutorPage() {
             {pdfError}
           </p>
         ) : null}
+
+        <Card className="m-3 mb-0 rounded-xl">
+          <CardContent className="space-y-3 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="flex items-center gap-2 font-medium">
+                  <Mic className="h-4 w-4 text-primary-600" />
+                  Lecture recorder
+                </p>
+                <p className="text-xs text-ink-muted">
+                  Record the lecturer, transcribe the speech, and get a deeper explanation.
+                </p>
+              </div>
+              <label className="flex items-center gap-2 text-xs text-ink-muted">
+                <Languages className="h-4 w-4" />
+                Explain in
+                <select
+                  className="rounded-md border border-border bg-surface px-2 py-1 text-sm text-ink"
+                  value={targetLanguage}
+                  onChange={(event) => setTargetLanguage(event.target.value)}
+                  disabled={recording || processingRecording}
+                >
+                  <option>English</option>
+                  <option>French</option>
+                  <option>Spanish</option>
+                  <option>Hausa</option>
+                  <option>Igbo</option>
+                  <option>Yoruba</option>
+                </select>
+              </label>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {!recording ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={sending || processingRecording}
+                  onClick={() => void startRecording()}
+                >
+                  <Mic className="h-4 w-4" />
+                  Start recording
+                </Button>
+              ) : (
+                <Button type="button" variant="danger" onClick={stopRecording}>
+                  <Square className="h-4 w-4" />
+                  Stop · {Math.floor(recordingSeconds / 60)}:{String(recordingSeconds % 60).padStart(2, '0')}
+                </Button>
+              )}
+              {lectureTranscript ? (
+                <Button type="button" disabled={sending} onClick={explainLecture}>
+                  <Languages className="h-4 w-4" />
+                  Translate &amp; explain deeply
+                </Button>
+              ) : null}
+              {processingRecording ? (
+                <span className="flex items-center gap-2 text-sm text-ink-muted">
+                  <Spinner className="h-4 w-4" />
+                  Transcribing recording…
+                </span>
+              ) : null}
+            </div>
+            {lectureTranscript ? (
+              <div className="rounded-lg border border-border bg-surface p-3">
+                <p className="mb-1 text-xs font-medium uppercase tracking-wide text-ink-muted">Transcript</p>
+                <p className="max-h-40 overflow-y-auto whitespace-pre-wrap text-sm text-ink">{lectureTranscript}</p>
+              </div>
+            ) : null}
+            {recordingError ? (
+              <p role="alert" className="text-sm text-danger">{recordingError}</p>
+            ) : null}
+          </CardContent>
+        </Card>
 
         <div className="flex-1 space-y-3 overflow-y-auto p-4">
           {messages.length === 0 ? (

@@ -405,11 +405,12 @@ export function buildFallbackStudyBooks(programmeLabel: string): RecommendedStud
   if (!label) return []
 
   const pack = STUDY_BOOK_PACKS.find((p) => p.match.test(label))
-  const books = pack?.books
-  if (!books?.length) {
-    // Generic tertiary pack so the page is never empty when profile is set
-    return buildGenericPack(label)
-  }
+  const books = pack?.books.filter(
+    (book) =>
+      book.author !== 'StudySphere Curriculum' &&
+      !/standard (tertiary )?text/i.test(book.author ?? ''),
+  )
+  if (!books?.length) return []
 
   const now = new Date().toISOString()
   return books.map((b, i) => ({
@@ -423,44 +424,6 @@ export function buildFallbackStudyBooks(programmeLabel: string): RecommendedStud
     edition: b.edition ?? null,
     book_kind: b.kind,
     description: b.description ?? `Recommended for ${label}`,
-    is_published: true,
-    order_index: i + 1,
-    created_at: now,
-    updated_at: now,
-  }))
-}
-
-function buildGenericPack(label: string): RecommendedStudyBook[] {
-  const now = new Date().toISOString()
-  const subjects = [
-    { subject: `${label} — Core theory`, title: `${label}: Core Textbook`, kind: 'theory' as const },
-    {
-      subject: `${label} — Core theory`,
-      title: `${label} Tutorial & Practice Workbook`,
-      kind: 'practical' as const,
-    },
-    {
-      subject: `${label} — Research skills`,
-      title: 'Academic Writing & Research Methods',
-      kind: 'theory' as const,
-    },
-    {
-      subject: `${label} — Research skills`,
-      title: 'Seminar Presentation Practice Pack',
-      kind: 'practical' as const,
-    },
-  ]
-  return subjects.map((b, i) => ({
-    id: `fallback-${slug(label)}-generic-${i}`,
-    catalogue_course_id: null,
-    programme_id: null,
-    curriculum_subject_id: null,
-    subject_label: b.subject,
-    title: b.title,
-    author: 'StudySphere Curriculum',
-    edition: '2024',
-    book_kind: b.kind,
-    description: `Starter reading list generated from your academic profile: ${label}`,
     is_published: true,
     order_index: i + 1,
     created_at: now,

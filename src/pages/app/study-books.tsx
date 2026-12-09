@@ -10,6 +10,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useToast } from '@/components/ui/toast'
 import { useAuth } from '@/contexts/auth-context'
+import { isFallbackBookId } from '@/lib/study-book-packs'
 import {
   loadStudyCurriculumBundle,
   upsertBookProgress,
@@ -56,6 +57,11 @@ function BookRow({
           </p>
           {book.description ? (
             <p className="text-xs text-ink-muted">{book.description}</p>
+          ) : null}
+          {isFallbackBookId(book.id) ? (
+            <p className="text-xs text-amber-700 dark:text-amber-300">
+              Starter recommendation — not an official institution reading list.
+            </p>
           ) : null}
           <div className="pt-1">
             <div className="mb-1 flex items-center justify-between text-xs text-ink-muted">
@@ -190,8 +196,8 @@ export function StudyBooksPage() {
       <div>
         <h2 className="font-display text-2xl font-semibold">Study books</h2>
         <p className="text-sm text-ink-muted">
-          Theory and practical books for subjects linked to your academic profile. Track what you
-          have started and completed.
+        Recommended references for your academic programme. StudySphere does not provide full
+        textbook copies; confirm required titles and editions with your lecturer.
         </p>
       </div>
 
@@ -231,8 +237,8 @@ export function StudyBooksPage() {
       {books.length === 0 ? (
         <EmptyState
           icon={BookMarked}
-          title="No study books yet"
-          description="Save your academic profile with a programme or course of study. StudySphere will load matching theory and practical books for that subject."
+          title="No matched reading list yet"
+          description="A published reading list for this exact programme is not available yet. Check your academic profile or ask your institution to add its official references."
           action={
             <Button asChild size="sm">
               <Link to="/app/academic-profile">Open academic profile</Link>

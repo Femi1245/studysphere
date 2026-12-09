@@ -73,6 +73,7 @@ export function PlannerPage() {
   const [subjects, setSubjects] = useState<Subject[]>([])
   const [courseHints, setCourseHints] = useState<string[]>([])
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editing, setEditing] = useState<StudyTask | null>(null)
   const [form, setForm] = useState<TaskForm>(defaultForm)
@@ -81,29 +82,46 @@ export function PlannerPage() {
   const load = useCallback(async () => {
     if (!supabase || !user) return
     setLoading(true)
-    const [tRes, sRes, eRes] = await Promise.all([
-      supabase.from('study_tasks').select('*').eq('user_id', user.id).order('due_at'),
-      supabase.from('subjects').select('*').eq('user_id', user.id).order('name'),
-      supabase
-        .from('student_course_enrolments')
-        .select('catalogue_courses(code, title)')
-        .eq('user_id', user.id)
-        .eq('status', 'active'),
-    ])
-    setTasks((tRes.data as StudyTask[]) ?? [])
-    setSubjects((sRes.data as Subject[]) ?? [])
-    const hints: string[] = []
-    for (const row of eRes.data ?? []) {
-      const raw = (row as { catalogue_courses?: unknown }).catalogue_courses
-      const course = Array.isArray(raw) ? raw[0] : raw
-      if (course && typeof course === 'object' && 'code' in course && 'title' in course) {
-        const c = course as { code: string; title: string }
-        hints.push(`Study ${c.code}: ${c.title}`)
+    setLoadError('')
+    try {
+      const [tRes, sRes, eRes] = await Promise.all([
+        supabase.from('study_tasks').select('*').eq('user_id', user.id).order('due_at'),
+        supabase.from('subjects').select('*').eq('user_id', user.id).order('name'),
+        supabase
+          .from('student_course_enrolments')
+          .select('catalogue_courses(code, title)')
+          .eq('user_id', user.id)
+          .eq('status', 'active'),
+      ])
+      const queryError = tRes.error || sRes.error
+      if (queryError) throw queryError
+      setTasks((tRes.data as StudyTask[]) ?? [])
+      setSubjects((sRes.data as Subject[]) ?? [])
+      const hints: string[] = []
+      if (eRes.error) {
+        toast({
+          title: 'Course suggestions unavailable',
+          description: eRes.error.message,
+          kind: 'error',
+        })
       }
+      for (const row of eRes.data ?? []) {
+        const raw = (row as { catalogue_courses?: unknown }).catalogue_courses
+        const course = Array.isArray(raw) ? raw[0] : raw
+        if (course && typeof course === 'object' && 'code' in course && 'title' in course) {
+          const c = course as { code: string; title: string }
+          hints.push(`Study ${c.code}: ${c.title}`)
+        }
+      }
+      setCourseHints(hints.slice(0, 6))
+    } catch (e) {
+      const message = e instanceof Error ? e.message : 'Please try again.'
+      setLoadError(message)
+      toast({ title: 'Could not load planner', description: message, kind: 'error' })
+    } finally {
+      setLoading(false)
     }
-    setCourseHints(hints.slice(0, 6))
-    setLoading(false)
-  }, [supabase, user])
+  }, [supabase, user, toast])
 
   useEffect(() => {
     void load()
@@ -137,25 +155,36 @@ export function PlannerPage() {
 
   const save = async () => {
     if (!supabase || !user || !form.title.trim()) return
+    const estimatedMinutes = form.estimated_minutes
+      ? Number.parseInt(form.estimated_minutes, 10)
+      : null
+    if (estimatedMinutes !== null && (!Number.isInteger(estimatedMinutes) || estimatedMinutes < 1)) {
+      toast({ title: 'Invalid estimate', description: 'Enter a positive number of minutes.', kind: 'error' })
+      return
+    }
     const payload = {
       title: form.title.trim(),
       description: form.description.trim() || null,
       subject_id: form.subject_id || null,
       due_at: form.due_at ? new Date(form.due_at).toISOString() : null,
       priority: form.priority,
-      estimated_minutes: form.estimated_minutes
-        ? Number.parseInt(form.estimated_minutes, 10)
-        : null,
+      estimated_minutes: estimatedMinutes,
       is_exam: form.is_exam,
       is_revision: form.is_revision,
       status: 'pending' as const,
     }
     if (editing) {
       const { error } = await supabase.from('study_tasks').update(payload).eq('id', editing.id)
-      if (error) toast({ title: 'Update failed', description: error.message, kind: 'error' })
+      if (error) {
+        toast({ title: 'Update failed', description: error.message, kind: 'error' })
+        return
+      }
     } else {
       const { error } = await supabase.from('study_tasks').insert({ ...payload, user_id: user.id })
-      if (error) toast({ title: 'Create failed', description: error.message, kind: 'error' })
+      if (error) {
+        toast({ title: 'Create failed', description: error.message, kind: 'error' })
+        return
+      }
     }
     setDialogOpen(false)
     await load()
@@ -163,16 +192,24 @@ export function PlannerPage() {
 
   const complete = async (id: string) => {
     if (!supabase) return
-    await supabase
+    const { error } = await supabase
       .from('study_tasks')
       .update({ status: 'completed', completed_at: new Date().toISOString() })
       .eq('id', id)
+    if (error) {
+      toast({ title: 'Could not complete task', description: error.message, kind: 'error' })
+      return
+    }
     await load()
   }
 
   const remove = async (id: string) => {
     if (!supabase || !confirm('Delete task?')) return
-    await supabase.from('study_tasks').delete().eq('id', id)
+    const { error } = await supabase.from('study_tasks').delete().eq('id', id)
+    if (error) {
+      toast({ title: 'Could not delete task', description: error.message, kind: 'error' })
+      return
+    }
     await load()
   }
 
@@ -218,6 +255,14 @@ export function PlannerPage() {
 
   return (
     <div className="space-y-4">
+      {loadError ? (
+        <Card className="rounded-2xl border-red-200 p-4">
+          <p className="text-sm">Planner data could not be loaded: {loadError}</p>
+          <Button className="mt-3" variant="outline" onClick={() => void load()}>Try again</Button>
+        </Card>
+      ) : null}
+      {!loadError ? (
+      <>
       <div className="flex justify-end">
         <Button onClick={openCreate}>
           <Plus className="h-4 w-4" />
@@ -394,6 +439,8 @@ export function PlannerPage() {
           </div>
         </DialogContent>
       </Dialog>
+      </>
+      ) : null}
     </div>
   )
 }

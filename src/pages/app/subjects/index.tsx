@@ -188,8 +188,8 @@ export function SubjectsPage() {
       </div>
 
       <p className="text-sm text-ink-muted">
-        Subjects related to your academic programme / course of study are added automatically when
-        you save your academic profile or tap Sync.
+        Official subjects are synced from published curriculum and your enrolled catalogue courses.
+        If your institution has not published a curriculum yet, add your own subjects or request an update.
       </p>
 
       {loading ? (
@@ -202,7 +202,7 @@ export function SubjectsPage() {
         <EmptyState
           icon={BookOpen}
           title={search ? 'No matches' : 'No subjects yet'}
-          description="Save your academic profile to load related subjects, or create one manually."
+          description="No published subjects match your academic profile yet. Review your profile, or add your own subjects without using guessed course lists."
           action={
             !search ? (
               <div className="flex flex-wrap justify-center gap-2">

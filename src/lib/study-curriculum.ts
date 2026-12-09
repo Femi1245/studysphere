@@ -19,79 +19,6 @@ import type {
   Subject,
 } from '@/types/database'
 
-/** Fallback subject packs when curriculum_subjects table is empty / not migrated yet */
-const FALLBACK_PACKS: { match: RegExp; subjects: { name: string; code?: string; goal?: string }[] }[] =
-  [
-    {
-      match: /computer|software|informat/i,
-      subjects: [
-        { name: 'Introduction to Computer Science', code: 'CSC101' },
-        { name: 'Programming Fundamentals', code: 'CSC102' },
-        { name: 'Data Structures', code: 'CSC201' },
-        { name: 'Discrete Mathematics', code: 'CSC202' },
-        { name: 'Computer Architecture', code: 'CSC203' },
-        { name: 'Database Systems', code: 'CSC301' },
-      ],
-    },
-    {
-      match: /account/i,
-      subjects: [
-        { name: 'Principles of Accounting I', code: 'ACC101' },
-        { name: 'Principles of Accounting II', code: 'ACC102' },
-        { name: 'Cost Accounting', code: 'ACC201' },
-        { name: 'Financial Accounting', code: 'ACC202' },
-      ],
-    },
-    {
-      match: /econom/i,
-      subjects: [
-        { name: 'Principles of Economics I', code: 'ECO101' },
-        { name: 'Principles of Economics II', code: 'ECO102' },
-        { name: 'Mathematics for Economists', code: 'ECO201' },
-      ],
-    },
-    {
-      match: /business|management|admin/i,
-      subjects: [
-        { name: 'Introduction to Business', code: 'BUS101' },
-        { name: 'Principles of Management', code: 'BUS102' },
-        { name: 'Business Communication', code: 'BUS201' },
-      ],
-    },
-    {
-      match: /electr|engineer/i,
-      subjects: [
-        { name: 'Engineering Mathematics I', code: 'EEE101' },
-        { name: 'Basic Electrical Engineering', code: 'EEE102' },
-        { name: 'Engineering Drawing', code: 'EEE103' },
-      ],
-    },
-    {
-      match: /mass\s*comm|media|journal/i,
-      subjects: [
-        { name: 'Introduction to Mass Communication', code: 'MAC101' },
-        { name: 'Writing for the Mass Media', code: 'MAC102' },
-      ],
-    },
-    {
-      match: /\blaw\b|legal/i,
-      subjects: [
-        { name: 'Legal Method', code: 'LAW101' },
-        { name: 'Nigerian Legal System', code: 'LAW102' },
-      ],
-    },
-    {
-      match: /english|literary|literature/i,
-      subjects: [
-        { name: 'Introduction to Literary Studies', code: 'ENG101' },
-        { name: 'English Language Skills', code: 'ENG102' },
-        { name: 'African Literature', code: 'ENG201' },
-        { name: 'Drama and Poetry', code: 'ENG202' },
-        { name: 'Prose Fiction', code: 'ENG203' },
-      ],
-    },
-  ]
-
 export type StudyBookWithProgress = RecommendedStudyBook & {
   progress: StudentBookProgress | null
   course: CatalogueCourse | null
@@ -204,18 +131,6 @@ export async function syncSubjectsFromAcademicProfile(
     const c = Array.isArray(course) ? course[0] : course
     if (!c?.title) continue
     pushSubject(c.code ? `${c.code} — ${c.title}` : c.title, 'From your academic course enrolment')
-  }
-
-  // Fallback packs by course of study / programme name
-  if (toCreate.length === 0) {
-    const label = await resolveProgrammeName(supabase, p)
-    for (const pack of FALLBACK_PACKS) {
-      if (!pack.match.test(label)) continue
-      for (const s of pack.subjects) {
-        pushSubject(s.code ? `${s.code} — ${s.name}` : s.name, s.goal ?? `Related to ${label}`)
-      }
-      break
-    }
   }
 
   for (const row of toCreate) {

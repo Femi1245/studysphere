@@ -5,7 +5,6 @@ import react from '@vitejs/plugin-react'
 import { defineConfig, loadEnv, type Plugin } from 'vite'
 import { VitePWA } from 'vite-plugin-pwa'
 import { generateQuizQuestionsCore } from './api/lib/generate-quiz-core.ts'
-import { buildFallbackQuizQuestions } from './api/lib/parse-quiz-questions.ts'
 import { createUserClient, runGradeQuiz } from './api/lib/run-grade-quiz.ts'
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url))
@@ -16,6 +15,124 @@ function aiTutorDevPlugin(env: Record<string, string>): Plugin {
   return {
     name: 'ai-tutor-dev-api',
     configureServer(server) {
+      server.middlewares.use('/api/lecture-recording', (req, res, next) => {
+        if (req.method === 'OPTIONS') {
+          res.statusCode = 204
+          res.setHeader('Access-Control-Allow-Origin', '*')
+          res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS')
+          res.setHeader('Access-Control-Allow-Headers', 'authorization, content-type')
+          res.end()
+          return
+        }
+        if (req.method !== 'POST') {
+          next()
+          return
+        }
+        const chunks: Buffer[] = []
+        req.on('data', (chunk: Buffer) => chunks.push(chunk))
+        req.on('end', () => {
+          void (async () => {
+            try {
+              const apiKey = env.GROQ_API_KEY
+              if (!apiKey) {
+                res.statusCode = 503
+                res.setHeader('Content-Type', 'application/json')
+                res.end(JSON.stringify({
+                  configured: false,
+                  error: 'AI not configured. Add GROQ_API_KEY to .env.local.',
+                }))
+                return
+              }
+              const auth = req.headers.authorization
+              if (!auth?.startsWith('Bearer ')) {
+                res.statusCode = 401
+                res.setHeader('Content-Type', 'application/json')
+                res.end(JSON.stringify({ error: 'Sign in required' }))
+                return
+              }
+              const supabaseUrl = env.SUPABASE_URL || env.VITE_SUPABASE_URL
+              const supabaseAnonKey = env.SUPABASE_ANON_KEY || env.VITE_SUPABASE_ANON_KEY
+              if (!supabaseUrl || !supabaseAnonKey) {
+                res.statusCode = 503
+                res.setHeader('Content-Type', 'application/json')
+                res.end(JSON.stringify({ error: 'Supabase authentication is not configured on the server' }))
+                return
+              }
+              const supabase = createUserClient(supabaseUrl, supabaseAnonKey, auth)
+              const { data: { user }, error: authError } = await supabase.auth.getUser()
+              if (authError || !user) {
+                res.statusCode = 401
+                res.setHeader('Content-Type', 'application/json')
+                res.end(JSON.stringify({ error: 'Unauthorized' }))
+                return
+              }
+
+              const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as {
+                audio?: string
+                mimeType?: string
+                targetLanguage?: string
+              }
+              if (!body.audio) {
+                res.statusCode = 400
+                res.setHeader('Content-Type', 'application/json')
+                res.end(JSON.stringify({ error: 'audio is required' }))
+                return
+              }
+              const audio = Buffer.from(body.audio, 'base64')
+              if (audio.length < 1_000) {
+                res.statusCode = 400
+                res.setHeader('Content-Type', 'application/json')
+                res.end(JSON.stringify({ error: 'Recording is too short' }))
+                return
+              }
+              if (audio.length > 15 * 1024 * 1024) {
+                res.statusCode = 413
+                res.setHeader('Content-Type', 'application/json')
+                res.end(JSON.stringify({ error: 'Recording is too large' }))
+                return
+              }
+              const mimeType = body.mimeType?.startsWith('audio/') ? body.mimeType : 'audio/webm'
+              const extension = mimeType.includes('mp4') ? 'm4a' : mimeType.includes('mpeg') ? 'mp3' : mimeType.includes('ogg') ? 'ogg' : mimeType.includes('wav') ? 'wav' : 'webm'
+              const endpoint =
+                body.targetLanguage?.toLowerCase() === 'english'
+                  ? 'https://api.groq.com/openai/v1/audio/translations'
+                  : 'https://api.groq.com/openai/v1/audio/transcriptions'
+              const form = new FormData()
+              form.append('file', new Blob([audio], { type: mimeType }), `lecture.${extension}`)
+              form.append('model', 'whisper-large-v3')
+              form.append('response_format', 'text')
+              const providerRes = await fetch(endpoint, {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${apiKey}` },
+                body: form,
+              })
+              if (!providerRes.ok) {
+                const detail = (await providerRes.text()).slice(0, 300)
+                res.statusCode = 502
+                res.setHeader('Content-Type', 'application/json')
+                res.end(JSON.stringify({ error: 'Transcription provider error', detail }))
+                return
+              }
+              const transcript = (await providerRes.text()).trim()
+              if (!transcript) {
+                res.statusCode = 422
+                res.setHeader('Content-Type', 'application/json')
+                res.end(JSON.stringify({ error: 'No speech was detected' }))
+                return
+              }
+              res.statusCode = 200
+              res.setHeader('Content-Type', 'application/json')
+              res.end(JSON.stringify({ text: transcript }))
+            } catch (e) {
+              res.statusCode = 500
+              res.setHeader('Content-Type', 'application/json')
+              res.end(JSON.stringify({
+                error: e instanceof Error ? e.message : 'Recording transcription failed',
+              }))
+            }
+          })()
+        })
+      })
       server.middlewares.use('/api/ai-tutor', (req, res, next) => {
         if (req.method === 'OPTIONS') {
           res.statusCode = 204
@@ -232,7 +349,7 @@ function aiTutorDevPlugin(env: Record<string, string>): Plugin {
               res.end(JSON.stringify(payload))
             }
             let count = 10
-            let course = 'General studies'
+            let course = ''
             let difficulty = 'medium'
             try {
               const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as {
@@ -241,22 +358,22 @@ function aiTutorDevPlugin(env: Record<string, string>): Plugin {
                 difficulty?: string
               }
               count = Math.min(Math.max(Number(body.count) || 0, 1), 40)
-              course = String(body.course || 'General studies').slice(0, 200)
+              course = String(body.course || '').trim().slice(0, 200)
               difficulty = body.difficulty || 'medium'
 
               if (!req.headers.authorization?.startsWith('Bearer ')) {
                 respond(401, { error: 'Sign in required' })
                 return
               }
+              if (!course) {
+                respond(400, { error: 'A course or subject is required to generate relevant questions.' })
+                return
+              }
 
               const apiKey = env.GROQ_API_KEY
               if (!apiKey) {
-                respond(200, {
-                  questions: buildFallbackQuizQuestions(course, count, difficulty),
-                  ai_generated: false,
-                  fallback: true,
-                  warning:
-                    'GROQ_API_KEY missing in .env.local — using practice fallback questions',
+                respond(503, {
+                  error: 'AI question generation is not configured. Add GROQ_API_KEY to the server environment.',
                 })
                 return
               }
@@ -268,14 +385,16 @@ function aiTutorDevPlugin(env: Record<string, string>): Plugin {
                 course,
                 difficulty,
               })
+              if (!result.questions.length) {
+                respond(502, {
+                  error: result.warning || 'Could not generate course-specific questions.',
+                })
+                return
+              }
               respond(200, result)
             } catch (e) {
-              // Never block exam start — always return usable questions
-              respond(200, {
-                questions: buildFallbackQuizQuestions(course, count, difficulty),
-                ai_generated: false,
-                fallback: true,
-                warning: e instanceof Error ? e.message : 'Generate failed',
+              respond(502, {
+                error: e instanceof Error ? e.message : 'Question generation failed',
               })
             }
           })()

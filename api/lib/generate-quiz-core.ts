@@ -1,5 +1,4 @@
 import {
-  buildFallbackQuizQuestions,
   parseGeneratedQuizQuestions,
   type ParsedQuizQuestion,
 } from './parse-quiz-questions.js'
@@ -64,7 +63,7 @@ export type GenerateQuizResult = {
 }
 
 /**
- * Always resolves with questions (AI or local fallback). Never throws for empty AI output.
+ * Returns only questions produced by the configured AI provider.
  */
 export async function generateQuizQuestionsCore(input: {
   apiKey: string
@@ -74,7 +73,14 @@ export async function generateQuizQuestionsCore(input: {
   difficulty: string
 }): Promise<GenerateQuizResult> {
   const count = Math.min(Math.max(Number(input.count) || 0, 1), 40)
-  const course = String(input.course || 'General studies').slice(0, 200)
+  const course = String(input.course || '').trim().slice(0, 200)
+  if (!course) {
+    return {
+      questions: [],
+      ai_generated: false,
+      warning: 'A course or subject is required to generate relevant questions.',
+    }
+  }
   const difficulty = input.difficulty || 'medium'
   const primary = input.model || 'openai/gpt-oss-20b'
   const models = [...new Set([primary, ...FALLBACK_MODELS])]
@@ -115,9 +121,8 @@ export async function generateQuizQuestionsCore(input: {
   }
 
   return {
-    questions: buildFallbackQuizQuestions(course, count, difficulty),
+    questions: [],
     ai_generated: false,
-    fallback: true,
-    warning: lastError || 'AI unavailable — using practice fallback questions',
+    warning: lastError || 'AI unavailable — no course-specific questions were generated',
   }
 }

@@ -47,8 +47,8 @@ export function shuffleItems<T>(arr: T[]): T[] {
 }
 
 /**
- * Generate quiz questions from the academic subject label via /api/generate-quiz.
- * Always tries to return enough questions (API fallback, then local fallback).
+ * Generate quiz questions for the academic subject via /api/generate-quiz.
+ * Returns only validated question-bank or AI questions; never fabricates local content.
  */
 export async function generateQuestionsForSubject(input: {
   accessToken: string
@@ -90,9 +90,14 @@ export async function generateQuestionsForSubject(input: {
         detail?: string
         warning?: string
         fallback?: boolean
+        ai_generated?: boolean
       }
       if (!res.ok) {
         lastError = data.error || data.detail || `Generate failed (${res.status})`
+        break
+      }
+      if (data.fallback || data.ai_generated === false) {
+        lastError = data.warning || 'Could not generate course-specific questions'
         break
       }
       const chunk = (data.questions ?? []).map((q) => ({
@@ -108,6 +113,14 @@ export async function generateQuestionsForSubject(input: {
       if (data.warning && !data.fallback) lastError = data.warning
       let added = 0
       for (const q of chunk) {
+        if (
+          !q.prompt?.trim() ||
+          !q.correct_answer?.trim() ||
+          (q.question_type === 'multiple_choice' &&
+            (!q.options?.length || !q.options.includes(q.correct_answer)))
+        ) {
+          continue
+        }
         const k = fingerprintPrompt(q.prompt || '')
         if (!k || seen.has(k)) continue
         seen.add(k)
@@ -116,7 +129,7 @@ export async function generateQuestionsForSubject(input: {
         if (unique.length >= need) break
       }
       if (added === 0) {
-        // Same questions repeated — stop calling API and use local fill
+        // Same questions repeated — stop retrying and report the shortage.
         break
       }
     } catch (e) {
@@ -125,35 +138,8 @@ export async function generateQuestionsForSubject(input: {
     }
   }
 
-  if (unique.length < need) {
-    // Force unique local items with index in fingerprint
-    for (let i = unique.length; i < need; i += 1) {
-      const options = [
-        `Key idea ${i + 1}A about ${subject}`,
-        `Key idea ${i + 1}B about ${subject}`,
-        `Key idea ${i + 1}C about ${subject}`,
-        `Key idea ${i + 1}D about ${subject}`,
-      ]
-      const prompt = `#${i + 1} (${diff}) ${subject}${topicFilter ? ` / ${topicFilter}` : ''}: pick the best foundational revision point.`
-      const k = fingerprintPrompt(prompt)
-      if (seen.has(k)) continue
-      seen.add(k)
-      unique.push({
-        question_type: 'multiple_choice',
-        prompt,
-        options,
-        correct_answer: options[i % 4]!,
-        explanation:
-          'Local practice fallback — AI model unavailable or returned duplicates. Retry later for richer questions.',
-        topic_label: topicFilter || subject,
-        bank_question_id: null,
-      })
-    }
-  }
-
   return {
     questions: unique.slice(0, need),
-    // Only surface error if we still could not reach the requested count
     error: unique.length < need ? lastError || 'Could not build enough questions' : undefined,
   }
 }

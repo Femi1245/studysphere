@@ -175,7 +175,7 @@ export function HousingPage() {
     const failed = [publicRes.error, mineRes.error, favoriteRes.error, studentRequestsRes.error].find(Boolean)
     if (failed) {
       setLoadError(
-        `Housing data could not be loaded: ${failed.message}. Apply the latest Supabase migration, then reload this page.`,
+        `Housing data could not be loaded: ${failed.message}. Please try again or contact support if this continues.`,
       )
       setLoading(false)
       return

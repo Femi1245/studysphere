@@ -22,7 +22,12 @@ import { fetchCatalogueCourses, fetchEducationLevels } from '@/lib/academic'
 import { syncEnrolmentsFromAcademicProfile } from '@/lib/academic-sync'
 import { submitCatalogueRequest } from '@/lib/catalogue-request'
 import { trySupabase } from '@/lib/supabase/client'
-import type { CatalogueCourse, EducationLevelRow, StudentCourseEnrolment } from '@/types/database'
+import type {
+  CatalogueCourse,
+  EducationLevelRow,
+  StudentAcademicProfile,
+  StudentCourseEnrolment,
+} from '@/types/database'
 
 type EnrolmentRow = StudentCourseEnrolment & { catalogue_courses: CatalogueCourse | null }
 
@@ -33,28 +38,52 @@ export function CoursesLibraryPage() {
   const [loading, setLoading] = useState(true)
   const [enrolments, setEnrolments] = useState<EnrolmentRow[]>([])
   const [browse, setBrowse] = useState<CatalogueCourse[]>([])
+  const [browseLoading, setBrowseLoading] = useState(false)
+  const [browseError, setBrowseError] = useState<string | null>(null)
   const [levels, setLevels] = useState<EducationLevelRow[]>([])
-  const [levelFilter, setLevelFilter] = useState('')
+  const [academicProfile, setAcademicProfile] = useState<StudentAcademicProfile | null>(null)
+  const [levelFilter, setLevelFilter] = useState('all')
   const [search, setSearch] = useState('')
   const [requestTitle, setRequestTitle] = useState('')
 
   const load = useCallback(async () => {
     if (!supabase || !user) return
     setLoading(true)
-    await syncEnrolmentsFromAcademicProfile(supabase, user.id)
-    const [enr, lv] = await Promise.all([
-      supabase
-        .from('student_course_enrolments')
-        .select('*, catalogue_courses(*)')
-        .eq('user_id', user.id)
-        .eq('status', 'active')
-        .order('enrolled_at', { ascending: false }),
-      fetchEducationLevels(supabase),
-    ])
-    setEnrolments((enr.data as EnrolmentRow[]) ?? [])
-    setLevels(lv)
-    setLoading(false)
-  }, [supabase, user])
+    try {
+      await syncEnrolmentsFromAcademicProfile(supabase, user.id)
+      const [enr, lv, profileRes] = await Promise.all([
+        supabase
+          .from('student_course_enrolments')
+          .select('*, catalogue_courses(*)')
+          .eq('user_id', user.id)
+          .eq('status', 'active')
+          .order('enrolled_at', { ascending: false }),
+        fetchEducationLevels(supabase),
+        supabase
+          .from('student_academic_profiles')
+          .select('*')
+          .eq('user_id', user.id)
+          .maybeSingle(),
+      ])
+      if (enr.error) throw enr.error
+      if (profileRes.error) throw profileRes.error
+      const profile = profileRes.data as StudentAcademicProfile | null
+      setAcademicProfile(profile)
+      setLevelFilter((current) =>
+        current === 'all' && profile?.education_level_id ? profile.education_level_id : current,
+      )
+      setEnrolments((enr.data as EnrolmentRow[]) ?? [])
+      setLevels(lv)
+    } catch (e) {
+      toast({
+        title: 'Could not load course library',
+        description: e instanceof Error ? e.message : 'Please try again.',
+        kind: 'error',
+      })
+    } finally {
+      setLoading(false)
+    }
+  }, [supabase, user, toast])
 
   useEffect(() => {
     void load()
@@ -62,11 +91,34 @@ export function CoursesLibraryPage() {
 
   useEffect(() => {
     if (!supabase) return
+    let active = true
+    setBrowseLoading(true)
+    setBrowseError(null)
     void fetchCatalogueCourses(supabase, {
-      educationLevelId: levelFilter || undefined,
+      educationLevelId: levelFilter === 'all'
+        ? undefined
+        : levelFilter || academicProfile?.education_level_id || undefined,
+      institutionId: academicProfile?.institution_id ?? undefined,
+      programmeId: academicProfile?.programme_id ?? undefined,
+      classLevelId: academicProfile?.class_level_id ?? undefined,
+      semesterTerm: academicProfile?.semester_term ?? undefined,
       search,
-    }).then(setBrowse)
-  }, [supabase, levelFilter, search])
+    })
+      .then((rows) => {
+        if (active) setBrowse(rows)
+      })
+      .catch((e: unknown) => {
+        if (!active) return
+        setBrowseError(e instanceof Error ? e.message : 'Could not load the course catalogue.')
+        setBrowse([])
+      })
+      .finally(() => {
+        if (active) setBrowseLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [supabase, levelFilter, search, academicProfile])
 
   const enrolledIds = useMemo(
     () => new Set(enrolments.map((e) => e.catalogue_course_id)),
@@ -155,7 +207,7 @@ export function CoursesLibraryPage() {
                 onChange={(e) => setSearch(e.target.value)}
               />
             </div>
-            <Select value={levelFilter || 'all'} onValueChange={(v) => setLevelFilter(v === 'all' ? '' : v)}>
+            <Select value={levelFilter || 'all'} onValueChange={setLevelFilter}>
               <SelectTrigger className="sm:w-48">
                 <SelectValue placeholder="Education level" />
               </SelectTrigger>
@@ -169,7 +221,31 @@ export function CoursesLibraryPage() {
               </SelectContent>
             </Select>
           </div>
-          <div className="grid gap-3 sm:grid-cols-2">
+          {academicProfile?.course_of_study ? (
+            <p className="text-sm text-ink-muted">
+              Showing published courses for {academicProfile.course_of_study}
+              {academicProfile.semester_term ? ` · ${academicProfile.semester_term} term` : ''}.
+            </p>
+          ) : null}
+          {browseError ? (
+            <p role="alert" className="rounded-lg bg-danger/10 px-3 py-2 text-sm text-danger">
+              Course catalogue unavailable: {browseError}
+            </p>
+          ) : null}
+          {browseLoading ? <Skeleton className="h-32 rounded-2xl" /> : null}
+          {!browseLoading && !browseError && browse.length === 0 ? (
+            <EmptyState
+              icon={BookMarked}
+              title="No matching published courses"
+              description="Try another education level or search. If your course is missing, request it below."
+              action={
+                <Button asChild size="sm" variant="outline">
+                  <Link to="/app/academic-profile">Review academic profile</Link>
+                </Button>
+              }
+            />
+          ) : null}
+          {!browseLoading && browse.length > 0 ? <div className="grid gap-3 sm:grid-cols-2">
             {browse.map((c) => (
               <Card key={c.id} className="rounded-2xl">
                 <CardHeader className="pb-2">
@@ -189,7 +265,7 @@ export function CoursesLibraryPage() {
                 </CardContent>
               </Card>
             ))}
-          </div>
+          </div> : null}
           <Card className="rounded-2xl">
             <CardHeader>
               <CardTitle className="text-base">Missing a course?</CardTitle>

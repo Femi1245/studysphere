@@ -108,31 +108,3 @@ export function parseGeneratedQuizQuestions(
     .filter(Boolean)
     .slice(0, count) as ParsedQuizQuestion[]
 }
-
-/** Local fallback so exams can still start if the AI response is unusable. */
-export function buildFallbackQuizQuestions(
-  course: string,
-  count: number,
-  difficulty: string,
-): ParsedQuizQuestion[] {
-  const subject = course.trim() || 'General studies'
-  const out: ParsedQuizQuestion[] = []
-  for (let i = 1; i <= count; i += 1) {
-    const options = [
-      `Core concept ${i}A in ${subject}`,
-      `Core concept ${i}B in ${subject}`,
-      `Core concept ${i}C in ${subject}`,
-      `Core concept ${i}D in ${subject}`,
-    ]
-    const correct = options[i % 4]!
-    out.push({
-      question_type: 'multiple_choice',
-      prompt: `(${difficulty}) Practice item ${i} for ${subject}: which option best matches a foundational idea students should revise?`,
-      options,
-      correct_answer: correct,
-      explanation:
-        'Fallback practice item used because AI question parsing failed. Re-try later or grow the question bank.',
-    })
-  }
-  return out
-}

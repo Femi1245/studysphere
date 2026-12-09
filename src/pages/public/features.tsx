@@ -12,12 +12,20 @@ import {
   Timer,
   Users,
 } from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Badge } from '@/components/ui/badge'
 import { brand } from '@/config/brand'
 
-const campusBlueprintSections = [
+const campusBlueprintSections: ReadonlyArray<{
+  icon: LucideIcon
+  title: string
+  description: string
+  points: readonly string[]
+  status?: 'Available' | 'Roadmap'
+}> = [
   {
     icon: Building2,
     title: 'Housing marketplace',
@@ -31,6 +39,7 @@ const campusBlueprintSections = [
     description:
       'Local restaurant, grocery, and pickup discovery tuned for affordability, short prep times, and campus-first ordering flows.',
     points: ['Menu and price discovery', 'Pickup and delivery readiness', 'Student vendor visibility'],
+    status: 'Roadmap',
   },
   {
     icon: Store,
@@ -38,6 +47,7 @@ const campusBlueprintSections = [
     description:
       'Student marketplaces for print, laundry, repair, and other campus essentials with profile checks and clear moderation.',
     points: ['Service provider profiles', 'Saved searches and enquiries', 'Moderation and report flows'],
+    status: 'Roadmap',
   },
   {
     icon: CalendarDays,
@@ -52,6 +62,7 @@ const campusBlueprintSections = [
     description:
       'Start conversations to clarify concepts, walk through problems, or summarize topics. Keep context tied to your subjects where possible.',
     points: ['Subject-aware chats', 'Step-by-step explanations', 'Study-focused guardrails'],
+    status: 'Available',
   },
   {
     icon: BookMarked,
@@ -66,6 +77,7 @@ const campusBlueprintSections = [
     description:
       'Author practice questions or build decks for spaced repetition. Review before tests and see which answers need work.',
     points: ['Multiple question types', 'Attempt history', 'Flashcard scheduling'],
+    status: 'Available',
   },
   {
     icon: LineChart,
@@ -101,6 +113,7 @@ const campusBlueprintSections = [
     description:
       'Tutoring, gigs, scholarships, and campus roles designed to help students discover safe opportunities and community roles without unfair friction.',
     points: ['Verified opportunity sources', 'Trusted student-facing listings', 'Campus-scoped discovery'],
+    status: 'Roadmap',
   },
 ] as const
 
@@ -125,13 +138,18 @@ export function FeaturesPage() {
       </div>
 
       <div className="mt-14 grid gap-6 md:grid-cols-2">
-        {campusBlueprintSections.map(({ icon: Icon, title, description, points }) => (
+        {campusBlueprintSections.map(({ icon: Icon, title, description, points, status }) => (
           <Card key={title} className="h-full">
             <CardHeader>
               <div className="mb-2 flex h-11 w-11 items-center justify-center rounded-xl bg-primary-100 text-primary-700 dark:bg-primary-900/50 dark:text-primary-200">
                 <Icon className="h-5 w-5" aria-hidden />
               </div>
-              <CardTitle>{title}</CardTitle>
+              <div className="flex items-start justify-between gap-3">
+                <CardTitle>{title}</CardTitle>
+                {status ? (
+                  <Badge variant={status === 'Available' ? 'accent' : 'outline'}>{status}</Badge>
+                ) : null}
+              </div>
               <CardDescription>{description}</CardDescription>
             </CardHeader>
             <CardContent>

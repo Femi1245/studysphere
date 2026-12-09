@@ -8,28 +8,6 @@ type Q = {
   explanation: string | null
 }
 
-function buildFallback(course: string, count: number, difficulty: string): Q[] {
-  const subject = course.trim() || 'General studies'
-  const out: Q[] = []
-  for (let i = 1; i <= count; i += 1) {
-    const options = [
-      `Core concept ${i}A in ${subject}`,
-      `Core concept ${i}B in ${subject}`,
-      `Core concept ${i}C in ${subject}`,
-      `Core concept ${i}D in ${subject}`,
-    ]
-    out.push({
-      question_type: 'multiple_choice',
-      prompt: `(${difficulty}) Practice item ${i} for ${subject}: which option best matches a foundational idea students should revise?`,
-      options,
-      correct_answer: options[i % 4]!,
-      explanation:
-        'Practice fallback item. AI generation was unavailable. Retry later for richer questions.',
-    })
-  }
-  return out
-}
-
 function parseQuestions(text: string, count: number): Q[] {
   let cleaned = text.trim()
   const fence = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i)
@@ -112,20 +90,20 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const rawBody = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body ?? {})
   const body = rawBody as { count?: number; course?: string; difficulty?: string }
   const count = Math.min(Math.max(Number(body.count) || 10, 1), 30)
-  const course = String(body.course || 'General studies').slice(0, 200)
+  const course = String(body.course || '').trim().slice(0, 200)
   const difficulty = String(body.difficulty || 'medium')
 
   if (!req.headers.authorization?.startsWith('Bearer ')) {
     return res.status(401).json({ error: 'Sign in required' })
   }
+  if (!course) {
+    return res.status(400).json({ error: 'A course or subject is required to generate relevant questions.' })
+  }
 
   const apiKey = process.env.GROQ_API_KEY || process.env.OPENAI_API_KEY
   if (!apiKey) {
-    return res.status(200).json({
-      questions: buildFallback(course, count, difficulty),
-      ai_generated: false,
-      fallback: true,
-      warning: 'GROQ_API_KEY not set on Vercel — using practice fallback questions',
+    return res.status(503).json({
+      error: 'AI question generation is not configured on the server.',
     })
   }
 
@@ -179,17 +157,6 @@ Prefer multiple_choice with 4 options. correct_answer must match one option. No 
           continue
         }
 
-        // Pad to requested count so clients requesting 30 don't stall
-        if (questions.length < count) {
-          questions = [
-            ...questions,
-            ...buildFallback(course, count - questions.length, difficulty).map((q, idx) => ({
-              ...q,
-              prompt: `${q.prompt} [${questions.length + idx + 1}]`,
-            })),
-          ]
-        }
-
         return res.status(200).json({
           questions: questions.slice(0, count),
           ai_generated: true,
@@ -201,10 +168,7 @@ Prefer multiple_choice with 4 options. correct_answer must match one option. No 
     }
   }
 
-  return res.status(200).json({
-    questions: buildFallback(course, count, difficulty),
-    ai_generated: false,
-    fallback: true,
-    warning: lastError || 'AI failed — using practice fallback questions',
+  return res.status(502).json({
+    error: lastError || 'Could not generate course-specific questions. Please try again.',
   })
 }

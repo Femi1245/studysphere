@@ -195,13 +195,12 @@ export function QuizPracticePage() {
         return Boolean(k)
       })
 
-      if (picked.length < MIN_QUIZ_QUESTIONS) {
+      if (picked.length < count) {
         toast({
-          title: 'Not enough questions',
-          description: `Need at least ${MIN_QUIZ_QUESTIONS}. Check GROQ_API_KEY or edit your academic profile and retry.`,
+          title: 'Not enough course-specific questions',
+          description: `Only ${picked.length} of ${count} questions are available. Add course questions or try again when AI generation is available.`,
           kind: 'error',
         })
-        setStarting(false)
         return
       }
 

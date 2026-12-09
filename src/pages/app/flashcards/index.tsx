@@ -1,4 +1,4 @@
-import { Layers, Plus, Shuffle } from 'lucide-react'
+import { BookOpenCheck, Layers, Plus, Shuffle } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { SupabaseSetupBanner } from '@/components/app/supabase-setup-banner'
 import { Badge } from '@/components/ui/badge'
@@ -18,7 +18,24 @@ import { useToast } from '@/components/ui/toast'
 import { useAuth } from '@/contexts/auth-context'
 import { reviewCard } from '@/lib/spaced-repetition'
 import { trySupabase } from '@/lib/supabase/client'
-import type { Flashcard, FlashcardDeck } from '@/types/database'
+import type {
+  BankQuestion,
+  CatalogueCourse,
+  Flashcard,
+  FlashcardDeck,
+  QuestionBank,
+  StudentCourseEnrolment,
+} from '@/types/database'
+
+type BankTemplate = {
+  bank: QuestionBank
+  course: CatalogueCourse
+  questions: BankQuestion[]
+}
+
+type EnrolmentWithCourse = StudentCourseEnrolment & {
+  catalogue_courses: CatalogueCourse | CatalogueCourse[] | null
+}
 
 export function FlashcardsPage() {
   const { user } = useAuth()
@@ -26,6 +43,7 @@ export function FlashcardsPage() {
   const supabase = trySupabase()
   const [decks, setDecks] = useState<FlashcardDeck[]>([])
   const [cards, setCards] = useState<Flashcard[]>([])
+  const [bankTemplates, setBankTemplates] = useState<BankTemplate[]>([])
   const [loading, setLoading] = useState(true)
   const [deckOpen, setDeckOpen] = useState(false)
   const [cardOpen, setCardOpen] = useState(false)
@@ -41,14 +59,67 @@ export function FlashcardsPage() {
   const load = useCallback(async () => {
     if (!supabase || !user) return
     setLoading(true)
-    const [dRes, cRes] = await Promise.all([
-      supabase.from('flashcard_decks').select('*').eq('user_id', user.id).order('title'),
-      supabase.from('flashcards').select('*').eq('user_id', user.id),
-    ])
-    setDecks((dRes.data as FlashcardDeck[]) ?? [])
-    setCards((cRes.data as Flashcard[]) ?? [])
-    setLoading(false)
-  }, [supabase, user])
+    try {
+      const [dRes, cRes, enrolmentRes] = await Promise.all([
+        supabase.from('flashcard_decks').select('*').eq('user_id', user.id).order('title'),
+        supabase.from('flashcards').select('*').eq('user_id', user.id),
+        supabase
+          .from('student_course_enrolments')
+          .select('*, catalogue_courses(*)')
+          .eq('user_id', user.id)
+          .eq('status', 'active'),
+      ])
+      if (dRes.error) throw dRes.error
+      if (cRes.error) throw cRes.error
+      if (enrolmentRes.error) throw enrolmentRes.error
+      setDecks((dRes.data as FlashcardDeck[]) ?? [])
+      setCards((cRes.data as Flashcard[]) ?? [])
+
+      const courses = ((enrolmentRes.data as EnrolmentWithCourse[]) ?? [])
+        .map((row) => Array.isArray(row.catalogue_courses) ? row.catalogue_courses[0] : row.catalogue_courses)
+        .filter((course): course is CatalogueCourse => Boolean(course))
+      const courseIds = [...new Set(courses.map((course) => course.id))]
+      if (!courseIds.length) {
+        setBankTemplates([])
+        return
+      }
+
+      const { data: banks, error: banksError } = await supabase
+        .from('question_banks')
+        .select('*')
+        .in('catalogue_course_id', courseIds)
+        .eq('is_published', true)
+      if (banksError) throw banksError
+      const courseById = new Map(courses.map((course) => [course.id, course]))
+      const templates = await Promise.all(
+        ((banks as QuestionBank[]) ?? []).map(async (bank) => {
+          const { data, error } = await supabase
+            .from('bank_questions')
+            .select('*')
+            .eq('bank_id', bank.id)
+            .eq('is_verified', true)
+            .order('order_index')
+            .limit(100)
+          if (error) throw error
+          const course = bank.catalogue_course_id
+            ? courseById.get(bank.catalogue_course_id)
+            : undefined
+          return course && data?.length
+            ? { bank, course, questions: data as BankQuestion[] }
+            : null
+        }),
+      )
+      setBankTemplates(templates.filter((template): template is BankTemplate => Boolean(template)))
+    } catch (e) {
+      toast({
+        title: 'Could not load flashcards',
+        description: e instanceof Error ? e.message : 'Please try again.',
+        kind: 'error',
+      })
+    } finally {
+      setLoading(false)
+    }
+  }, [supabase, user, toast])
 
   useEffect(() => {
     void load()
@@ -65,7 +136,10 @@ export function FlashcardsPage() {
       user_id: user.id,
       title: deckTitle.trim(),
     })
-    if (error) toast({ title: 'Failed', description: error.message, kind: 'error' })
+    if (error) {
+      toast({ title: 'Could not create deck', description: error.message, kind: 'error' })
+      return
+    }
     setDeckOpen(false)
     setDeckTitle('')
     await load()
@@ -83,17 +157,78 @@ export function FlashcardsPage() {
       repetitions: 0,
       next_review_at: new Date().toISOString(),
     })
-    if (error) toast({ title: 'Failed', description: error.message, kind: 'error' })
+    if (error) {
+      toast({ title: 'Could not save flashcard', description: error.message, kind: 'error' })
+      return
+    }
     setCardOpen(false)
     setFront('')
     setBack('')
     await load()
   }
 
+  const importBankTemplate = async (template: BankTemplate) => {
+    if (!supabase || !user) return
+    const title = `${template.course.code} — ${template.bank.title}`
+    if (decks.some((deck) => deck.title === title)) {
+      toast({ title: 'This question-bank deck is already in your library', kind: 'error' })
+      return
+    }
+    const { data: deck, error: deckError } = await supabase
+      .from('flashcard_decks')
+      .insert({ user_id: user.id, title })
+      .select('id')
+      .single()
+    if (deckError || !deck) {
+      toast({ title: 'Could not create deck', description: deckError?.message, kind: 'error' })
+      return
+    }
+    const { error } = await supabase.from('flashcards').insert(
+      template.questions.map((question) => ({
+        deck_id: deck.id,
+        user_id: user.id,
+        front: question.prompt,
+        back: [
+          question.correct_answer,
+          question.explanation?.trim() || '',
+        ].filter(Boolean).join('\n\n'),
+        ease_factor: 2.5,
+        interval_days: 0,
+        repetitions: 0,
+        next_review_at: new Date().toISOString(),
+      })),
+    )
+    if (error) {
+      const { error: cleanupError } = await supabase.from('flashcard_decks').delete().eq('id', deck.id)
+      toast({
+        title: 'Could not import question-bank cards',
+        description: cleanupError
+          ? `${error.message}. The empty deck also could not be removed: ${cleanupError.message}`
+          : error.message,
+        kind: 'error',
+      })
+      return
+    }
+    toast({
+      title: 'Question bank imported',
+      description: `${template.questions.length} verified questions added as flashcards.`,
+      kind: 'success',
+    })
+    await load()
+  }
+
   const deleteDeck = async (id: string) => {
     if (!supabase || !confirm('Delete deck and cards?')) return
-    await supabase.from('flashcards').delete().eq('deck_id', id)
-    await supabase.from('flashcard_decks').delete().eq('id', id)
+    const { error: cardsError } = await supabase.from('flashcards').delete().eq('deck_id', id)
+    if (cardsError) {
+      toast({ title: 'Could not delete deck cards', description: cardsError.message, kind: 'error' })
+      return
+    }
+    const { error: deckError } = await supabase.from('flashcard_decks').delete().eq('id', id)
+    if (deckError) {
+      toast({ title: 'Could not delete deck', description: deckError.message, kind: 'error' })
+      return
+    }
     await load()
   }
 
@@ -120,7 +255,7 @@ export function FlashcardsPage() {
       },
       quality,
     )
-    await supabase
+    const { error: updateError } = await supabase
       .from('flashcards')
       .update({
         ease_factor: next.ease_factor,
@@ -129,11 +264,18 @@ export function FlashcardsPage() {
         next_review_at: next.next_review_at,
       })
       .eq('id', card.id)
-    await supabase.from('flashcard_reviews').insert({
+    if (updateError) {
+      toast({ title: 'Could not save review', description: updateError.message, kind: 'error' })
+      return
+    }
+    const { error: reviewError } = await supabase.from('flashcard_reviews').insert({
       flashcard_id: card.id,
       user_id: user.id,
       quality,
     })
+    if (reviewError) {
+      toast({ title: 'Review saved without history', description: reviewError.message, kind: 'error' })
+    }
     setFlipped(false)
     if (studyIndex >= studyQueue.length - 1) {
       setStudyDeckId(null)
@@ -194,6 +336,47 @@ export function FlashcardsPage() {
           </Button>
         </div>
       </div>
+
+      {bankTemplates.length > 0 ? (
+        <Card className="rounded-2xl">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <BookOpenCheck className="h-4 w-4" />
+              Verified course question-bank templates
+            </CardTitle>
+            <p className="text-sm text-ink-muted">
+              Build flashcards from published, verified questions matched to your enrolled courses.
+            </p>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            {bankTemplates.map((template) => {
+              const title = `${template.course.code} — ${template.bank.title}`
+              const imported = decks.some((deck) => deck.title === title)
+              return (
+                <div
+                  key={template.bank.id}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border p-3"
+                >
+                  <div>
+                    <p className="font-medium">{title}</p>
+                    <p className="text-xs text-ink-muted">
+                      {template.course.title} · {template.questions.length} verified questions
+                    </p>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={imported}
+                    onClick={() => void importBankTemplate(template)}
+                  >
+                    {imported ? 'Already imported' : 'Create flashcard deck'}
+                  </Button>
+                </div>
+              )
+            })}
+          </CardContent>
+        </Card>
+      ) : null}
 
       {loading ? (
         <Skeleton className="h-40 rounded-2xl" />
