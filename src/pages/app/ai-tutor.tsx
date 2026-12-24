@@ -486,8 +486,7 @@ export function AiTutorPage() {
                 <p role="status" className="text-sm text-amber-700 dark:text-amber-300">{pdfError}</p>
               ) : null}
               <p className="text-xs text-ink-muted">
-                Page previews are rendered below. The tutor analyzes selectable PDF text, not image pixels; scanned diagrams may need manual interpretation.
-                  PDF text is sent to the configured AI provider only when you send a question or summary request, and is not saved in chat history.
+                This PDF is read in your browser and is not uploaded or stored. The tutor can analyze selectable text, not scanned/image-only pages. Extracted text is sent to the AI provider only when you ask for an explanation.
               </p>
               <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
                 {studyPdf.previews.map((preview) => (
@@ -683,7 +682,7 @@ export function AiTutorPage() {
             className="sr-only"
             type="file"
             accept="application/pdf,.pdf"
-            aria-label="Upload a PDF for study"
+            aria-label="Choose a PDF for study"
             onChange={(event) => void handlePdfUpload(event.currentTarget.files?.[0])}
           />
           <Button
@@ -691,10 +690,10 @@ export function AiTutorPage() {
             variant="outline"
             disabled={sending || readingPdf}
             onClick={() => fileInputRef.current?.click()}
-            aria-label="Upload a PDF"
+            aria-label="Choose a PDF"
           >
             <FileUp className="h-4 w-4" />
-            {readingPdf ? 'Reading PDF…' : 'PDF'}
+            {readingPdf ? 'Reading PDF…' : 'Choose PDF'}
           </Button>
           <Input
             value={input}
