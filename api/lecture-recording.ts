@@ -1,7 +1,9 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 import { createUserClient } from './lib/run-grade-quiz.ts'
-
-const MAX_AUDIO_BYTES = 15 * 1024 * 1024
+import {
+  LectureTranscriptionError,
+  transcribeLectureRecording,
+} from './lib/transcribe-lecture.ts'
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   res.setHeader('Access-Control-Allow-Origin', '*')
@@ -32,48 +34,29 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const { data: { user }, error: authError } = await supabase.auth.getUser()
   if (authError || !user) return res.status(401).json({ error: 'Unauthorized' })
 
-  const body = req.body as { audio?: string; mimeType?: string; targetLanguage?: string } | undefined
-  if (!body?.audio) return res.status(400).json({ error: 'audio is required' })
-
-  let audio: Buffer
+  const body = req.body as {
+    storagePath?: string
+    mimeType?: string
+    targetLanguage?: string
+  } | undefined
+  if (!body?.storagePath) return res.status(400).json({ error: 'storagePath is required' })
   try {
-    audio = Buffer.from(body.audio, 'base64')
-  } catch {
-    return res.status(400).json({ error: 'audio must be base64 encoded' })
-  }
-  if (audio.length < 1_000) return res.status(400).json({ error: 'Recording is too short' })
-  if (audio.length > MAX_AUDIO_BYTES) return res.status(413).json({ error: 'Recording is too large' })
-
-  const mimeType = body.mimeType?.startsWith('audio/') ? body.mimeType : 'audio/webm'
-  const extension = mimeType.includes('mp4') ? 'm4a' : mimeType.includes('mpeg') ? 'mp3' : mimeType.includes('ogg') ? 'ogg' : mimeType.includes('wav') ? 'wav' : 'webm'
-  const endpoint =
-    body.targetLanguage?.toLowerCase() === 'english'
-      ? 'https://api.groq.com/openai/v1/audio/translations'
-      : 'https://api.groq.com/openai/v1/audio/transcriptions'
-
-  try {
-    const form = new FormData()
-    form.append('file', new Blob([audio], { type: mimeType }), `lecture.${extension}`)
-    form.append('model', 'whisper-large-v3')
-    form.append('response_format', 'text')
-
-    const transcriptionRes = await fetch(endpoint, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${apiKey}` },
-      body: form,
+    const transcript = await transcribeLectureRecording({
+      supabase,
+      apiKey,
+      userId: user.id,
+      storagePath: body.storagePath,
+      mimeType: body.mimeType,
+      targetLanguage: body.targetLanguage,
     })
-    if (!transcriptionRes.ok) {
-      const detail = (await transcriptionRes.text()).slice(0, 300)
-      console.error('Groq transcription error', transcriptionRes.status, detail)
-      return res.status(502).json({ error: 'Transcription provider error', detail })
-    }
-
-    const text = await transcriptionRes.text()
-    const transcript = text.trim()
-    if (!transcript) return res.status(422).json({ error: 'No speech was detected' })
     return res.status(200).json({ text: transcript })
   } catch (e) {
     console.error(e)
-    return res.status(500).json({ error: 'Recording transcription failed' })
+    if (e instanceof LectureTranscriptionError) {
+      return res.status(e.statusCode).json({ error: e.message })
+    }
+    return res.status(500).json({
+      error: e instanceof Error ? e.message : 'Recording transcription failed',
+    })
   }
 }

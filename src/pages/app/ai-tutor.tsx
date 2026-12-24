@@ -14,6 +14,7 @@ import type { AiConversation, AiMessage } from '@/types/database'
 
 const pdfStudyPrompt = (fileName: string) =>
   `Please study the attached PDF "${fileName}" and teach it back to me. Use only information supported by its text and mention page numbers where possible. Organize your answer with: (1) a short plain-language summary, (2) a section-by-section breakdown, (3) key terms or formulas explained simply, (4) at least two practical worked examples, (5) one everyday analogy, (6) a simple text diagram or flow showing how the ideas connect, and (7) five practice questions followed by an answer key. Say clearly when an image, scan, or diagram cannot be interpreted from the extracted text.`
+const MAX_AI_CONTEXT_CHARACTERS = 120_000
 
 export function AiTutorPage() {
   const { user, profile, session } = useAuth()
@@ -45,23 +46,33 @@ export function AiTutorPage() {
 
   const loadConversations = useCallback(async () => {
     if (!supabase || !user) return
-    const { data } = await supabase
-      .from('ai_conversations')
-      .select('*')
-      .eq('user_id', user.id)
-      .order('updated_at', { ascending: false })
-    setConversations((data as AiConversation[]) ?? [])
-    setLoading(false)
+    try {
+      const { data, error: loadError } = await supabase
+        .from('ai_conversations')
+        .select('*')
+        .eq('user_id', user.id)
+        .order('updated_at', { ascending: false })
+      if (loadError) throw loadError
+      setConversations((data as AiConversation[]) ?? [])
+    } catch (e) {
+      setError(e instanceof Error ? `Could not load conversations: ${e.message}` : 'Could not load conversations.')
+    } finally {
+      setLoading(false)
+    }
   }, [supabase, user])
 
   const loadMessages = useCallback(
     async (conversationId: string) => {
       if (!supabase) return
-      const { data } = await supabase
+      const { data, error: loadError } = await supabase
         .from('ai_messages')
         .select('*')
         .eq('conversation_id', conversationId)
         .order('created_at')
+      if (loadError) {
+        setError(`Could not load this conversation: ${loadError.message}`)
+        return
+      }
       setMessages((data as AiMessage[]) ?? [])
     },
     [supabase],
@@ -77,18 +88,21 @@ export function AiTutorPage() {
 
   const newConversation = async () => {
     if (!supabase || !user) return
-    const { data } = await supabase
+    setError(null)
+    const { data, error: createError } = await supabase
       .from('ai_conversations')
       .insert({ user_id: user.id, title: 'New chat' })
       .select('*')
       .single()
-    if (data) {
-      setConversations((c) => [data as AiConversation, ...c])
-      setActiveId(data.id)
-      setMessages([])
-      setStudyPdf(null)
-      setPdfError(null)
+    if (createError || !data) {
+      setError(`Could not start a new conversation: ${createError?.message ?? 'No conversation was returned.'}`)
+      return
     }
+    setConversations((c) => [data as AiConversation, ...c])
+    setActiveId(data.id)
+    setMessages([])
+    setStudyPdf(null)
+    setPdfError(null)
   }
 
   const askTutor = async (
@@ -179,25 +193,35 @@ export function AiTutorPage() {
 
     let convId = activeId
     if (!convId) {
-      const { data } = await supabase
+      const { data, error: createError } = await supabase
         .from('ai_conversations')
         .insert({ user_id: user.id, title: userContent.slice(0, 40) })
         .select('id')
         .single()
       convId = data?.id ?? null
       setActiveId(convId)
+      if (createError || !convId) {
+        setError(`Could not start a conversation: ${createError?.message ?? 'No conversation was returned.'}`)
+        setSending(false)
+        return
+      }
     }
     if (!convId) {
       setSending(false)
       return
     }
 
-    await supabase.from('ai_messages').insert({
+    const { error: saveQuestionError } = await supabase.from('ai_messages').insert({
       conversation_id: convId,
       user_id: user.id,
       role: 'user',
       content: userContent,
     })
+    if (saveQuestionError) {
+      setError(`Could not save your question: ${saveQuestionError.message}`)
+      setSending(false)
+      return
+    }
 
     const optimisticUser: AiMessage = {
       id: crypto.randomUUID(),
@@ -211,16 +235,18 @@ export function AiTutorPage() {
 
     try {
       const reply = await askTutor(userContent, convId, messages, documentContext)
-      await supabase.from('ai_messages').insert({
+      const { error: saveReplyError } = await supabase.from('ai_messages').insert({
         conversation_id: convId,
         user_id: user.id,
         role: 'assistant',
         content: reply,
       })
-      await supabase
+      if (saveReplyError) throw new Error(`Could not save the tutor's reply: ${saveReplyError.message}`)
+      const { error: updateConversationError } = await supabase
         .from('ai_conversations')
         .update({ updated_at: new Date().toISOString() })
         .eq('id', convId)
+      if (updateConversationError) throw new Error(`Could not update conversation: ${updateConversationError.message}`)
       await loadMessages(convId)
       await loadConversations()
     } catch (e) {
@@ -304,14 +330,32 @@ export function AiTutorPage() {
         }
 
         setProcessingRecording(true)
+        let storagePath: string | null = null
+        let recordingUploaded = false
         try {
-          const bytes = new Uint8Array(await blob.arrayBuffer())
-          let binary = ''
-          for (let index = 0; index < bytes.length; index += 0x8000) {
-            binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000))
-          }
-          const audioBase64 = btoa(binary)
           const token = session?.access_token
+          if (!token || !user) throw new Error('Sign in again before processing this recording.')
+          if (!supabase) throw new Error('Supabase is not configured.')
+
+          const extension = blob.type.includes('mp4')
+            ? 'm4a'
+            : blob.type.includes('ogg')
+              ? 'ogg'
+              : blob.type.includes('wav')
+                ? 'wav'
+                : 'webm'
+          storagePath = `${user.id}/lecture-recordings/${crypto.randomUUID()}.${extension}`
+          const { error: uploadError } = await supabase.storage
+            .from('learning-resources')
+            .upload(storagePath, blob, {
+              contentType: blob.type || 'audio/webm',
+              upsert: false,
+            })
+          if (uploadError) {
+            throw new Error(`Could not upload recording: ${uploadError.message}`)
+          }
+          recordingUploaded = true
+
           const res = await fetch('/api/lecture-recording', {
             method: 'POST',
             headers: {
@@ -319,12 +363,16 @@ export function AiTutorPage() {
               'Content-Type': 'application/json',
             },
             body: JSON.stringify({
-              audio: audioBase64,
+              storagePath,
               mimeType: blob.type,
               targetLanguage,
             }),
           })
-          const data = (await res.json()) as { text?: string; error?: string; detail?: string }
+          const data = (await res.json().catch(() => ({}))) as {
+            text?: string
+            error?: string
+            detail?: string
+          }
           if (!res.ok) throw new Error([data.error, data.detail].filter(Boolean).join(': ') || 'Could not process the recording')
           const transcript = data.text?.trim()
           if (!transcript) throw new Error('No speech was detected in the recording.')
@@ -332,6 +380,18 @@ export function AiTutorPage() {
         } catch (e) {
           setRecordingError(e instanceof Error ? e.message : 'Could not process the recording')
         } finally {
+          if (recordingUploaded && storagePath && supabase) {
+            const { error: cleanupError } = await supabase.storage
+              .from('learning-resources')
+              .remove([storagePath])
+            if (cleanupError) {
+              setRecordingError((current) =>
+                current
+                  ? `${current} The temporary recording could not be removed: ${cleanupError.message}`
+                  : `Transcript ready, but the temporary recording could not be removed: ${cleanupError.message}`,
+              )
+            }
+          }
           setProcessingRecording(false)
         }
       }
@@ -348,8 +408,14 @@ export function AiTutorPage() {
 
   const explainLecture = () => {
     if (!lectureTranscript) return
+    if (lectureTranscript.length > MAX_AI_CONTEXT_CHARACTERS) {
+      setRecordingError(
+        'This transcript is too long to explain in one request. Record a shorter segment or use a shorter transcript.',
+      )
+      return
+    }
     void send(
-      `Explain this lecture transcript in ${targetLanguage} in deeper, simple, student-friendly detail. Preserve important facts, translate terms clearly, add a short summary, define key terms, explain cause-and-effect or processes step by step, give two practical examples or analogies, and finish with five review questions and answers. Lecture transcript:\n\n${lectureTranscript}`,
+      `Explain the attached lecture transcript in ${targetLanguage} in deeper, simple, student-friendly detail. Preserve important facts, translate terms clearly, add a short summary, define key terms, explain cause-and-effect or processes step by step, give two practical examples or analogies, and finish with five review questions and answers.`,
       lectureTranscript,
     )
   }
@@ -495,7 +561,11 @@ export function AiTutorPage() {
                 </Button>
               )}
               {lectureTranscript ? (
-                <Button type="button" disabled={sending} onClick={explainLecture}>
+                <Button
+                  type="button"
+                  disabled={sending || lectureTranscript.length > MAX_AI_CONTEXT_CHARACTERS}
+                  onClick={explainLecture}
+                >
                   <Languages className="h-4 w-4" />
                   Translate &amp; explain deeply
                 </Button>
@@ -511,6 +581,11 @@ export function AiTutorPage() {
               <div className="rounded-lg border border-border bg-surface p-3">
                 <p className="mb-1 text-xs font-medium uppercase tracking-wide text-ink-muted">Transcript</p>
                 <p className="max-h-40 overflow-y-auto whitespace-pre-wrap text-sm text-ink">{lectureTranscript}</p>
+                {lectureTranscript.length > MAX_AI_CONTEXT_CHARACTERS ? (
+                  <p className="mt-2 text-xs text-danger">
+                    This transcript is too long to explain at once. Record a shorter lecture segment.
+                  </p>
+                ) : null}
               </div>
             ) : null}
             {recordingError ? (
