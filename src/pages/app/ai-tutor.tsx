@@ -12,8 +12,8 @@ import { readStudyPdf, type ParsedStudyPdf } from '@/lib/pdf-study'
 import { trySupabase } from '@/lib/supabase/client'
 import type { AiConversation, AiMessage } from '@/types/database'
 
-const pdfStudyPrompt = (fileName: string) =>
-  `Please study the attached PDF "${fileName}" and teach it back to me. Use only information supported by its text and mention page numbers where possible. Organize your answer with: (1) a short plain-language summary, (2) a section-by-section breakdown, (3) key terms or formulas explained simply, (4) at least two practical worked examples, (5) one everyday analogy, (6) a simple text diagram or flow showing how the ideas connect, and (7) five practice questions followed by an answer key. Say clearly when an image, scan, or diagram cannot be interpreted from the extracted text.`
+const documentStudyPrompt = (fileName: string) =>
+  `Study the attached document "${fileName}" and teach it back with a direct, accurate, student-friendly answer. Use only supported information. Organize the response with: (1) a short summary, (2) a section-by-section breakdown, (3) key terms/formulas explained simply, (4) two worked examples, (5) one analogy, (6) a text diagram or process flow, and (7) five practice questions with an answer key. Distinguish facts from assumptions and state clearly if a scan, image, or diagram could not be read.`
 const MAX_AI_CONTEXT_CHARACTERS = 120_000
 
 export function AiTutorPage() {
@@ -268,11 +268,11 @@ export function AiTutorPage() {
       setStudyPdf(parsed)
       if (!parsed.text) {
         setPdfError(
-          'No selectable text was found. This may be a scanned/image-only PDF; previews are available, but OCR is not enabled.',
+          'No selectable text was found. This may be a scanned or image-only PDF. The preview is available, but OCR is not enabled.',
         )
       }
     } catch (e) {
-      setPdfError(e instanceof Error ? e.message : 'Could not read this PDF.')
+      setPdfError(e instanceof Error ? e.message : 'Could not read this document.')
     } finally {
       setReadingPdf(false)
       if (fileInputRef.current) fileInputRef.current.value = ''
@@ -464,7 +464,8 @@ export function AiTutorPage() {
                   <div>
                     <p className="font-medium">{studyPdf.fileName}</p>
                     <p className="text-xs text-ink-muted">
-                      {studyPdf.pageCount} pages · {studyPdf.text.length.toLocaleString()} text characters
+                      {studyPdf.pageCount ? `${studyPdf.pageCount} pages · ` : ''}
+                      {studyPdf.format} · {studyPdf.text.length.toLocaleString()} text characters
                     </p>
                   </div>
                 </div>
@@ -473,11 +474,11 @@ export function AiTutorPage() {
                     type="button"
                     size="sm"
                     disabled={sending || !studyPdf.text}
-                    onClick={() => void send(pdfStudyPrompt(studyPdf.fileName), studyPdf.text)}
+                    onClick={() => void send(documentStudyPrompt(studyPdf.fileName), studyPdf.text)}
                   >
                     Summarize &amp; explain
                   </Button>
-                  <Button type="button" size="sm" variant="ghost" aria-label="Remove PDF" onClick={clearStudyPdf}>
+                  <Button type="button" size="sm" variant="ghost" aria-label="Remove document" onClick={clearStudyPdf}>
                     <X className="h-4 w-4" />
                   </Button>
                 </div>
@@ -486,7 +487,7 @@ export function AiTutorPage() {
                 <p role="status" className="text-sm text-amber-700 dark:text-amber-300">{pdfError}</p>
               ) : null}
               <p className="text-xs text-ink-muted">
-                This PDF is read in your browser and is not uploaded or stored. The tutor can analyze selectable text, not scanned/image-only pages. Extracted text is sent to the AI provider only when you ask for an explanation.
+                This document is read in your browser and is not uploaded or stored. PDF pages with no selectable text and scanned images cannot be OCR-read yet. Extracted text is sent to the AI provider only when you ask for an explanation.
               </p>
               <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
                 {studyPdf.previews.map((preview) => (
@@ -681,8 +682,8 @@ export function AiTutorPage() {
             ref={fileInputRef}
             className="sr-only"
             type="file"
-            accept="application/pdf,.pdf"
-            aria-label="Choose a PDF for study"
+            accept=".pdf,.docx,.txt,.md,.csv,.json,.rtf,.html,.htm,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,text/markdown,text/csv,application/json,text/html"
+            aria-label="Choose a document for study"
             onChange={(event) => void handlePdfUpload(event.currentTarget.files?.[0])}
           />
           <Button
@@ -690,10 +691,10 @@ export function AiTutorPage() {
             variant="outline"
             disabled={sending || readingPdf}
             onClick={() => fileInputRef.current?.click()}
-            aria-label="Choose a PDF"
+            aria-label="Choose a document"
           >
             <FileUp className="h-4 w-4" />
-            {readingPdf ? 'Reading PDF…' : 'Choose PDF'}
+            {readingPdf ? 'Reading document…' : 'Choose document'}
           </Button>
           <Input
             value={input}
